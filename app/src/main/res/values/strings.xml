@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AXML Studio</string>
+    <string name="tagline">Binary XML  •  Decompile  •  Edit  •  Compile</string>
+</resources>

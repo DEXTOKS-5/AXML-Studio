@@ -1,0 +1,67 @@
+# AXML Studio ⚡
+
+**Android binary XML editor for Android** — open an APK (or raw `AndroidManifest.xml`), decompile AXML to readable text XML, edit it, and compile it back to binary AXML. Built with Gradle, zero external dependencies.
+
+A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLForge).
+
+---
+
+## Features
+
+- **📂 Open APK or XML**
+  - `.apk` → extracts `AndroidManifest.xml` and decodes binary AXML
+  - raw binary `AndroidManifest.xml` (AXML) → decodes to text XML
+  - plain text XML → loads straight into the editor
+- **✏️ Edit** — scrollable monospace XML editor
+- **⚙ Compile → AXML** — custom AXML encoder builds binary XML:
+  - UTF-8 string pool
+  - resource map with real Android attribute IDs (1551 attrs from API 36)
+  - namespace chunks, start/end element chunks, typed values
+- **💾 Save text XML / save compiled AXML** via Storage Access Framework
+- **📋 Copy XML** to clipboard
+- **Neon dark UI** — custom gradient background, cyan/magenta accents, neon-bordered editor, live status bar
+
+## How it works
+
+| Component | Role |
+|---|---|
+| `AxmlDecoder` | Parses binary AXML chunks (string pool, resource map, namespaces, elements, typed attributes) → readable text XML |
+| `AxmlEncoder` | Parses text XML (DOM) → emits binary AXML (StringPool + ResourceMap + namespaces + elements) |
+| `AttrIds` | Loads `assets/android_attrs.txt` (Android framework attribute name → resource ID map) |
+| `MainActivity` | UI + file open/save flow (SAF), no runtime permissions needed |
+
+## Limitations
+
+- Named resource references like `@string/app_name` cannot be resolved back to resource IDs without `resources.arsc`; hex references (`@0x7f...`), integers, booleans, floats and all `android:` attributes compile correctly.
+- Compiles a standalone `AndroidManifest.xml`. Replacing it inside an APK and re-signing is not part of this app (use MT Manager / apksigner).
+
+## Build
+
+### Android Studio
+Open the project folder, let Gradle sync, then Run.
+
+### Termux (aarch64)
+
+Requirements: JDK 17+, Gradle 9.x, Android SDK (platforms;android-36, build-tools;36.1.0 with aarch64 aapt2).
+
+```bash
+export ANDROID_HOME=$HOME/android/sdk
+gradle :app:assembleDebug
+```
+`gradle.properties` uses `android.aapt2FromMavenOverride` pointing to the local `aapt2` binary (Termux needs the native aarch64 build).
+
+## Project layout
+
+```
+app/src/main/java/com/dextoks/axmlstudio/
+├── AxmlDecoder.java      binary AXML → text XML
+├── AxmlEncoder.java      text XML → binary AXML
+├── AttrIds.java          android attr name → id map loader
+└── MainActivity.java     neon UI + file operations
+app/src/main/assets/android_attrs.txt
+app/src/main/res/         layouts, neon drawables, colors
+```
+
+## License
+
+[MIT](LICENSE) © DexToks
