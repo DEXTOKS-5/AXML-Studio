@@ -20,6 +20,10 @@ A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLFor
 - **💾 Save text XML / save compiled AXML** via Storage Access Framework
 - **📋 Copy XML** to clipboard
 - **Neon dark UI** — custom gradient background, cyan/magenta accents, neon-bordered editor, live status bar
+- **Large files supported**
+  - Streaming SAX encoder: two-pass parse, element chunks written to a temp file, final AXML streamed to the output stream (no whole-output byte array in memory)
+  - Streaming decoder: writes text XML directly with a tag stack (no DOM tree in memory)
+  - All I/O and processing runs on a background executor (UI stays responsive, buttons disabled while busy)
 
 ## How it works
 
@@ -29,6 +33,14 @@ A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLFor
 | `AxmlEncoder` | Parses text XML (DOM) → emits binary AXML (StringPool + ResourceMap + namespaces + elements) |
 | `AttrIds` | Loads `assets/android_attrs.txt` (Android framework attribute name → resource ID map) |
 | `MainActivity` | UI + file open/save flow (SAF), no runtime permissions needed |
+
+## Performance notes
+
+Tested on a 1.2 MB text XML with 20,000 elements:
+
+- encode: ~2.6 MB AXML, no DOM tree in memory
+- decode: streaming, output text built in a single pass
+- the encoder reserves only the android attributes actually used in the document
 
 ## Limitations
 

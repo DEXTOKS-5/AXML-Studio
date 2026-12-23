@@ -7,16 +7,22 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -28,9 +34,10 @@ public class MainActivity extends Activity {
 
     private EditText editor;
     private TextView status;
+    private Button btnOpen, btnSaveText, btnCompile, btnCopy;
 
-    private String pendingText;
-    private byte[] pendingBin;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -40,10 +47,10 @@ public class MainActivity extends Activity {
 
         editor = findViewById(R.id.editor);
         status = findViewById(R.id.status);
-        Button btnOpen = findViewById(R.id.btnOpen);
-        Button btnSaveText = findViewById(R.id.btnSaveText);
-        Button btnCompile = findViewById(R.id.btnCompile);
-        Button btnCopy = findViewById(R.id.btnCopy);
+        btnOpen = findViewById(R.id.btnOpen);
+        btnSaveText = findViewById(R.id.btnSaveText);
+        btnCompile = findViewById(R.id.btnCompile);
+        btnCopy = findViewById(R.id.btnCopy);
 
         btnOpen.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -55,7 +62,6 @@ public class MainActivity extends Activity {
         btnSaveText.setOnClickListener(v -> {
             String text = editor.getText().toString();
             if (text.trim().isEmpty()) { setStatus("Editor khaali hai", true); return; }
-            pendingText = text;
             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("text/xml");
@@ -64,29 +70,21 @@ public class MainActivity extends Activity {
         });
 
         btnCompile.setOnClickListener(v -> {
-            String text = editor.getText().toString();
-            if (text.trim().isEmpty()) { setStatus("Editor khaali hai", true); return; }
-            try {
-                byte[] out = AxmlEncoder.encode(text, this);
-                pendingBin = out;
-                setStatus("Compiled AXML: " + out.length + " bytes — save location chuno…", false);
-                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("application/octet-stream");
-                i.putExtra(Intent.EXTRA_TITLE, "AndroidManifest.xml");
-                startActivityForResult(i, REQ_SAVE_BIN);
-            } catch (Exception e) {
-                setStatus("Compile error: " + e.getMessage(), true);
-                Toast.makeText(this, "Compile error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            if (editor.getText().toString().trim().isEmpty()) {
+                setStatus("Editor khaali hai", true);
+                return;
             }
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/octet-stream");
+            i.putExtra(Intent.EXTRA_TITLE, "AndroidManifest.xml");
+            startActivityForResult(i, REQ_SAVE_BIN);
         });
 
         btnCopy.setOnClickListener(v -> {
             String text = editor.getText().toString();
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("AXML", text));
-            }
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("AXML", text));
             setStatus("XML clipboard me copy ho gaya", false);
             Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show();
         });
@@ -96,52 +94,79 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        try {
-            if (requestCode == REQ_OPEN) {
-                byte[] bytes = readAll(getContentResolver().openInputStream(uri));
-                String label = uri.getLastPathSegment();
-                if (bytes.length >= 2 && bytes[0] == 'P' && bytes[1] == 'K') {
-                    byte[] manifest = extractManifest(bytes);
-                    if (manifest == null) { setStatus("APK me AndroidManifest.xml nahi mila", true); return; }
-                    bytes = manifest;
-                    label = "APK: AndroidManifest.xml";
+        final Uri uri = data.getData();
+        final String text = editor.getText().toString();
+
+        if (requestCode == REQ_OPEN) {
+            setBusy(true, "Loading…", false);
+            worker.execute(() -> {
+                try {
+                    byte[] bytes = readAll(getContentResolver().openInputStream(uri));
+                    String label = uri.getLastPathSegment();
+                    if (bytes.length >= 2 && bytes[0] == 'P' && bytes[1] == 'K') {
+                        byte[] manifest = extractManifest(bytes);
+                        if (manifest == null) {
+                            ui.post(() -> { setBusy(false, "APK me AndroidManifest.xml nahi mila", true); });
+                            return;
+                        }
+                        bytes = manifest;
+                        label = "APK: AndroidManifest.xml";
+                    }
+                    final String xml;
+                    final String msg;
+                    if (AxmlDecoder.isAxml(bytes)) {
+                        xml = AxmlDecoder.decode(bytes);
+                        msg = "Decoded binary AXML -> XML  (" + label + ", " + xml.length() + " chars)";
+                    } else {
+                        xml = new String(bytes, StandardCharsets.UTF_8);
+                        msg = "Loaded text XML  (" + label + ", " + xml.length() + " chars)";
+                    }
+                    ui.post(() -> {
+                        editor.setText(xml);
+                        setBusy(false, msg, false);
+                    });
+                } catch (Throwable e) {
+                    ui.post(() -> setBusy(false, "Open error: " + describe(e), true));
                 }
-                if (AxmlDecoder.isAxml(bytes)) {
-                    String xml = AxmlDecoder.decode(bytes);
-                    editor.setText(xml);
-                    setStatus("Decoded binary AXML -> XML  (" + label + ", " + xml.length() + " chars)", false);
-                } else {
-                    String text = new String(bytes, StandardCharsets.UTF_8);
-                    editor.setText(text);
-                    setStatus("Loaded text XML  (" + label + ", " + text.length() + " chars)", false);
+            });
+        } else if (requestCode == REQ_SAVE_TEXT) {
+            setBusy(true, "Saving XML…", false);
+            worker.execute(() -> {
+                try {
+                    try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(uri))) {
+                        os.write(text.getBytes(StandardCharsets.UTF_8));
+                    }
+                    ui.post(() -> {
+                        setBusy(false, "Text XML saved", false);
+                        Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable e) {
+                    ui.post(() -> setBusy(false, "Save error: " + describe(e), true));
                 }
-            } else if (requestCode == REQ_SAVE_TEXT) {
-                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                    os.write(pendingText.getBytes(StandardCharsets.UTF_8));
+            });
+        } else if (requestCode == REQ_SAVE_BIN) {
+            setBusy(true, "Compiling AXML…", false);
+            worker.execute(() -> {
+                try {
+                    try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(uri))) {
+                        AxmlEncoder.encodeToStream(text, this, os);
+                    }
+                    ui.post(() -> {
+                        setBusy(false, "Compiled AXML saved", false);
+                        Toast.makeText(this, "AXML saved", Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable e) {
+                    ui.post(() -> setBusy(false, "Compile error: " + describe(e), true));
                 }
-                setStatus("Text XML saved", false);
-                Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
-            } else if (requestCode == REQ_SAVE_BIN) {
-                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                    os.write(pendingBin);
-                }
-                setStatus("Compiled AXML saved (" + pendingBin.length + " bytes)", false);
-                Toast.makeText(this, "AXML saved", Toast.LENGTH_SHORT).show();
-            }
-        } catch (Exception e) {
-            setStatus("Error: " + e.getMessage(), true);
-            Toast.makeText(this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            });
         }
     }
 
     private static byte[] extractManifest(byte[] apk) throws Exception {
-        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(apk))) {
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new ByteArrayInputStream(apk)))) {
             ZipEntry ze;
             while ((ze = zis.getNextEntry()) != null) {
-                if ("AndroidManifest.xml".equals(ze.getName())) {
-                    return readAll(zis);
-                }
+                if ("AndroidManifest.xml".equals(ze.getName())) return readAll(zis);
             }
         }
         return null;
@@ -149,19 +174,35 @@ public class MainActivity extends Activity {
 
     private static byte[] readAll(InputStream in) throws Exception {
         if (in == null) throw new Exception("Stream null");
-        try (InputStream is = in; ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[16384];
+        try (InputStream is = new BufferedInputStream(in, 65536); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[65536];
             int n;
-            while ((n = is.read(buf)) > 0) {
-                bos.write(buf, 0, n);
-                if (bos.size() > 64 * 1024 * 1024) throw new Exception("File too large");
-            }
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
             return bos.toByteArray();
         }
+    }
+
+    private static String describe(Throwable e) {
+        String m = e.getMessage();
+        return m == null ? e.getClass().getSimpleName() : m;
+    }
+
+    private void setBusy(boolean busy, String msg, boolean error) {
+        btnOpen.setEnabled(!busy);
+        btnSaveText.setEnabled(!busy);
+        btnCompile.setEnabled(!busy);
+        btnCopy.setEnabled(!busy);
+        setStatus(msg, error);
     }
 
     private void setStatus(String msg, boolean error) {
         status.setText(msg);
         status.setTextColor(getColor(error ? R.color.danger : R.color.neon_cyan));
+    }
+
+    @Override
+    protected void onDestroy() {
+        worker.shutdownNow();
+        super.onDestroy();
     }
 }

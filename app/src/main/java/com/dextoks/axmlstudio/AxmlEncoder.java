@@ -2,25 +2,30 @@ package com.dextoks.axmlstudio;
 
 import android.content.Context;
 
-import org.w3c.dom.Attr;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NamedNodeMap;
-import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
+import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.XMLReader;
+import org.xml.sax.helpers.DefaultHandler;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
-import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.SAXParserFactory;
 
-/** Compiles readable text XML back to Android binary XML (AXML). */
+/** Compiles text XML to Android binary XML (AXML). Streaming SAX encoder — large files supported. */
 public final class AxmlEncoder {
 
     private AxmlEncoder() {}
@@ -59,135 +64,195 @@ public final class AxmlEncoder {
     }
 
     public static byte[] encode(String xmlText, Context ctx) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(1024, xmlText.length()));
+        encodeToStream(xmlText, ctx, bos);
+        return bos.toByteArray();
+    }
+
+    /** Streams compiled AXML to out. Uses a temp file for element chunks so huge XML works. */
+    public static void encodeToStream(String xmlText, Context ctx, OutputStream out) throws Exception {
         AttrIds.init(ctx);
-        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
-        dbf.setNamespaceAware(true);
-        try { dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Exception ignored) {}
-        Document doc = dbf.newDocumentBuilder().parse(new InputSource(new StringReader(xmlText)));
-        Element root = doc.getDocumentElement();
-        if (root == null) throw new IllegalArgumentException("Empty XML document");
+        final Pool pool = new Pool();
 
-        Pool pool = new Pool();
-        reserveAndroidAttrs(root, pool);
-        LinkedHashMap<String, String> nsMap = new LinkedHashMap<>();
-        collectNamespaces(root, nsMap);
-        if (usesAndroidNs(root) && !nsMap.containsKey(ANDROID_NS)) {
-            nsMap.put(ANDROID_NS, "android");
-        }
-        for (Map.Entry<String, String> e : nsMap.entrySet()) {
-            pool.add(e.getValue());
-            pool.add(e.getKey());
-        }
-        precollect(root, pool);
+        File cacheDir = (ctx != null && ctx.getCacheDir() != null)
+                ? ctx.getCacheDir() : new File(System.getProperty("java.io.tmpdir", "."));
+        File tmp = File.createTempFile("axml_enc", ".tmp", cacheDir);
+        try {
+            SAXParserFactory spf = SAXParserFactory.newInstance();
+            spf.setNamespaceAware(true);
 
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeChunk(body, buildStringPool(pool));
-        writeChunk(body, buildResourceMap(pool));
-        for (Map.Entry<String, String> e : nsMap.entrySet()) {
-            writeChunk(body, nsChunk(0x0100, pool.index.get(e.getValue()), pool.index.get(e.getKey())));
-        }
-        encodeElement(root, pool, body);
-        List<Map.Entry<String, String>> entries = new ArrayList<>(nsMap.entrySet());
-        for (int i = entries.size() - 1; i >= 0; i--) {
-            Map.Entry<String, String> e = entries.get(i);
-            writeChunk(body, nsChunk(0x0101, pool.index.get(e.getValue()), pool.index.get(e.getKey())));
-        }
+            // Pass 1: collect android attributes actually used, then reserve only those
+            final LinkedHashSet<String> usedAttrs = new LinkedHashSet<>();
+            XMLReader reader1 = spf.newSAXParser().getXMLReader();
+            reader1.setContentHandler(new DefaultHandler() {
+                @Override
+                public void startElement(String uri, String localName, String qName, Attributes attrs) {
+                    for (int i = 0; i < attrs.getLength(); i++) {
+                        if (ANDROID_NS.equals(attrs.getURI(i))) {
+                            String ln = attrs.getLocalName(i);
+                            if (ln == null || ln.isEmpty()) ln = attrs.getQName(i);
+                            if (ln != null && !ln.isEmpty()) usedAttrs.add(ln);
+                        }
+                    }
+                }
+            });
+            reader1.parse(new InputSource(new StringReader(xmlText)));
+            for (String attrName : usedAttrs) {
+                Integer id = AttrIds.get(attrName);
+                if (id != null) pool.reserve(attrName, id);
+            }
 
-        byte[] bodyBytes = body.toByteArray();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.writeBytes(le16(0x0003));
-        out.writeBytes(le16(8));
-        out.writeBytes(le32(8 + bodyBytes.length));
-        out.writeBytes(bodyBytes);
-        return out.toByteArray();
+            // Pass 2: stream element chunks to temp file
+            XMLReader reader = spf.newSAXParser().getXMLReader();
+            final List<String[]> nsOrder = new ArrayList<>();
+            final Map<String, String> nsSeen = new LinkedHashMap<>();
+            try (OutputStream tmpOut = new BufferedOutputStream(new FileOutputStream(tmp), 65536)) {
+                reader.setContentHandler(new Handler(pool, tmpOut, nsOrder, nsSeen));
+                reader.parse(new InputSource(new StringReader(xmlText)));
+            }
+
+            byte[] stringPool = buildStringPool(pool);
+            byte[] resMap = buildResourceMap(pool);
+
+            List<byte[]> nsChunks = new ArrayList<>();
+            for (Map.Entry<String, String> e : nsSeen.entrySet()) {
+                Integer pIdx = pool.index.get(e.getValue());
+                Integer uIdx = pool.index.get(e.getKey());
+                if (pIdx == null || uIdx == null) continue;
+                nsChunks.add(nsChunk(0x0100, pIdx, uIdx));
+            }
+
+            long total = 8L + stringPool.length + resMap.length + (long) nsChunks.size() * 48L + tmp.length();
+            if (total > Integer.MAX_VALUE) throw new Exception("Output too large");
+
+            ByteArrayOutputStream head = new ByteArrayOutputStream(8);
+            head.writeBytes(le16(0x0003));
+            head.writeBytes(le16(8));
+            head.writeBytes(le32((int) total));
+            out.write(head.toByteArray());
+            out.write(stringPool);
+            out.write(resMap);
+            for (byte[] c : nsChunks) out.write(c);
+            try (InputStream in = new FileInputStream(tmp)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            for (int i = nsChunks.size() - 1; i >= 0; i--) {
+                String uri = null, prefix = null;
+                int count = -1;
+                for (Map.Entry<String, String> e : nsSeen.entrySet()) {
+                    count++;
+                    if (count == i) { uri = e.getKey(); prefix = e.getValue(); break; }
+                }
+                if (uri == null) continue;
+                Integer pIdx = pool.index.get(prefix);
+                Integer uIdx = pool.index.get(uri);
+                if (pIdx == null || uIdx == null) continue;
+                out.write(nsChunk(0x0101, pIdx, uIdx));
+            }
+            out.flush();
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+        }
     }
 
-    private static void reserveAndroidAttrs(Element el, Pool pool) {
-        NamedNodeMap nm = el.getAttributes();
-        for (int i = 0; i < nm.getLength(); i++) {
-            Node n = nm.item(i);
-            if (!(n instanceof Attr)) continue;
-            Attr a = (Attr) n;
-            if (isXmlns(a)) continue;
-            String ns = a.getNamespaceURI();
-            String local = a.getLocalName() != null ? a.getLocalName() : a.getName();
-            if (ANDROID_NS.equals(ns)) {
-                Integer id = AttrIds.get(local);
-                if (id != null) pool.reserve(local, id);
+    private static final class Handler extends DefaultHandler {
+        private final Pool pool;
+        private final OutputStream out;
+        private final List<String[]> nsOrder;
+        private final Map<String, String> nsSeen;
+
+        Handler(Pool pool, OutputStream out, List<String[]> nsOrder, Map<String, String> nsSeen) {
+            this.pool = pool;
+            this.out = out;
+            this.nsOrder = nsOrder;
+            this.nsSeen = nsSeen;
+        }
+
+        @Override
+        public void startPrefixMapping(String prefix, String uri) {
+            if (uri == null || uri.isEmpty()) return;
+            String p = (prefix == null || prefix.isEmpty()) ? "ns" : prefix;
+            if (!nsSeen.containsKey(uri)) nsSeen.put(uri, p);
+            nsOrder.add(new String[]{prefix, uri});
+            pool.add(p);
+            pool.add(uri);
+        }
+
+        @Override
+        public void startElement(String uri, String localName, String qName, Attributes attrs) throws SAXException {
+            try {
+                String name = (localName != null && !localName.isEmpty()) ? localName : qName;
+                int nameIdx = pool.add(name);
+                int nsIdx = (uri == null || uri.isEmpty()) ? -1 : pool.add(uri);
+
+                List<byte[]> encAttrs = new ArrayList<>();
+                for (int i = 0; i < attrs.getLength(); i++) {
+                    String aq = attrs.getQName(i);
+                    if (aq != null && (aq.equals("xmlns") || aq.startsWith("xmlns:"))) continue;
+                    String auri = attrs.getURI(i);
+                    if (XMLNS_NS.equals(auri)) continue;
+                    String alocal = attrs.getLocalName(i);
+                    if (alocal == null || alocal.isEmpty()) alocal = aq;
+                    if (alocal == null || alocal.isEmpty()) continue;
+                    String aval = attrs.getValue(i);
+                    int aNsIdx = (auri == null || auri.isEmpty()) ? -1 : pool.add(auri);
+                    int aNameIdx = pool.add(alocal);
+                    Typed tv = typedOf(aval, pool);
+                    ByteArrayOutputStream ab = new ByteArrayOutputStream(20);
+                    ab.writeBytes(le32(aNsIdx));
+                    ab.writeBytes(le32(aNameIdx));
+                    ab.writeBytes(le32(tv.rawIdx));
+                    ab.writeBytes(le16(8));
+                    ab.write(0);
+                    ab.write(tv.type);
+                    ab.writeBytes(le32(tv.data));
+                    encAttrs.add(ab.toByteArray());
+                }
+
+                int count = encAttrs.size();
+                int total = 16 + 20 + 20 * count;
+                ByteArrayOutputStream ch = new ByteArrayOutputStream(total);
+                ch.writeBytes(le16(0x0102));
+                ch.writeBytes(le16(16));
+                ch.writeBytes(le32(total));
+                ch.writeBytes(le32(1));
+                ch.writeBytes(le32(-1));
+                ch.writeBytes(le32(nsIdx));
+                ch.writeBytes(le32(nameIdx));
+                ch.writeBytes(le16(20));
+                ch.writeBytes(le16(20));
+                ch.writeBytes(le16(count));
+                ch.writeBytes(le16(0));
+                ch.writeBytes(le16(0));
+                ch.writeBytes(le16(0));
+                for (byte[] a : encAttrs) ch.writeBytes(a);
+                out.write(ch.toByteArray());
+            } catch (Exception e) {
+                throw new SAXException(e);
             }
         }
-        NodeList kids = el.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            Node k = kids.item(i);
-            if (k instanceof Element) reserveAndroidAttrs((Element) k, pool);
-        }
-    }
 
-    private static void collectNamespaces(Element el, Map<String, String> nsMap) {
-        String ens = el.getNamespaceURI();
-        if (ens != null) {
-            String p = el.getPrefix();
-            if (p == null || p.isEmpty()) p = "ns";
-            if (!nsMap.containsKey(ens)) nsMap.put(ens, p);
-        }
-        NamedNodeMap nm = el.getAttributes();
-        for (int i = 0; i < nm.getLength(); i++) {
-            Node n = nm.item(i);
-            if (!(n instanceof Attr)) continue;
-            Attr a = (Attr) n;
-            if (isXmlns(a)) continue;
-            String ans = a.getNamespaceURI();
-            if (ans != null) {
-                String p = a.getPrefix();
-                if (p == null || p.isEmpty()) p = "ns";
-                if (!nsMap.containsKey(ans)) nsMap.put(ans, p);
+        @Override
+        public void endElement(String uri, String localName, String qName) throws SAXException {
+            try {
+                String name = (localName != null && !localName.isEmpty()) ? localName : qName;
+                int nameIdx = pool.add(name);
+                int nsIdx = (uri == null || uri.isEmpty()) ? -1 : pool.add(uri);
+                ByteArrayOutputStream ee = new ByteArrayOutputStream(24);
+                ee.writeBytes(le16(0x0103));
+                ee.writeBytes(le16(16));
+                ee.writeBytes(le32(24));
+                ee.writeBytes(le32(1));
+                ee.writeBytes(le32(-1));
+                ee.writeBytes(le32(nsIdx));
+                ee.writeBytes(le32(nameIdx));
+                out.write(ee.toByteArray());
+            } catch (Exception e) {
+                throw new SAXException(e);
             }
-        }
-        NodeList kids = el.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            Node k = kids.item(i);
-            if (k instanceof Element) collectNamespaces((Element) k, nsMap);
-        }
-    }
-
-    private static boolean usesAndroidNs(Element el) {
-        NamedNodeMap nm = el.getAttributes();
-        for (int i = 0; i < nm.getLength(); i++) {
-            Node n = nm.item(i);
-            if (n instanceof Attr && ANDROID_NS.equals(((Attr) n).getNamespaceURI())) return true;
-        }
-        NodeList kids = el.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            Node k = kids.item(i);
-            if (k instanceof Element && usesAndroidNs((Element) k)) return true;
-        }
-        return false;
-    }
-
-    private static boolean isXmlns(Attr a) {
-        if ("xmlns".equals(a.getName()) || a.getName().startsWith("xmlns:")) return true;
-        return XMLNS_NS.equals(a.getNamespaceURI());
-    }
-
-    private static void precollect(Element el, Pool pool) {
-        String name = el.getLocalName() != null ? el.getLocalName() : el.getTagName();
-        pool.add(name);
-        if (el.getNamespaceURI() != null) pool.add(el.getNamespaceURI());
-        NamedNodeMap nm = el.getAttributes();
-        for (int i = 0; i < nm.getLength(); i++) {
-            Node n = nm.item(i);
-            if (!(n instanceof Attr)) continue;
-            Attr a = (Attr) n;
-            if (isXmlns(a)) continue;
-            if (a.getNamespaceURI() != null) pool.add(a.getNamespaceURI());
-            String local = a.getLocalName() != null ? a.getLocalName() : a.getName();
-            pool.add(local);
-            typedOf(a.getValue(), pool);
-        }
-        NodeList kids = el.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            Node k = kids.item(i);
-            if (k instanceof Element) precollect((Element) k, pool);
         }
     }
 
@@ -244,70 +309,6 @@ public final class AxmlEncoder {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    private static void encodeElement(Element el, Pool pool, ByteArrayOutputStream out) throws Exception {
-        String name = el.getLocalName() != null ? el.getLocalName() : el.getTagName();
-        int nameIdx = pool.add(name);
-        int nsIdx = el.getNamespaceURI() == null ? -1 : pool.add(el.getNamespaceURI());
-
-        List<byte[]> attrs = new ArrayList<>();
-        NamedNodeMap nm = el.getAttributes();
-        for (int i = 0; i < nm.getLength(); i++) {
-            Node n = nm.item(i);
-            if (!(n instanceof Attr)) continue;
-            Attr a = (Attr) n;
-            if (isXmlns(a)) continue;
-            String ans = a.getNamespaceURI();
-            String local = a.getLocalName() != null ? a.getLocalName() : a.getName();
-            int aNsIdx = ans == null ? -1 : pool.add(ans);
-            int aNameIdx = pool.add(local);
-            Typed tv = typedOf(a.getValue(), pool);
-            ByteArrayOutputStream ab = new ByteArrayOutputStream(20);
-            ab.writeBytes(le32(aNsIdx));
-            ab.writeBytes(le32(aNameIdx));
-            ab.writeBytes(le32(tv.rawIdx));
-            ab.writeBytes(le16(8));
-            ab.write(0);
-            ab.write(tv.type);
-            ab.writeBytes(le32(tv.data));
-            attrs.add(ab.toByteArray());
-        }
-
-        int count = attrs.size();
-        int total = 16 + 20 + 20 * count;
-        ByteArrayOutputStream ch = new ByteArrayOutputStream(total);
-        ch.writeBytes(le16(0x0102));
-        ch.writeBytes(le16(16));
-        ch.writeBytes(le32(total));
-        ch.writeBytes(le32(1));
-        ch.writeBytes(le32(-1));
-        ch.writeBytes(le32(nsIdx));
-        ch.writeBytes(le32(nameIdx));
-        ch.writeBytes(le16(20));
-        ch.writeBytes(le16(20));
-        ch.writeBytes(le16(count));
-        ch.writeBytes(le16(0));
-        ch.writeBytes(le16(0));
-        ch.writeBytes(le16(0));
-        for (byte[] a : attrs) ch.writeBytes(a);
-        out.writeBytes(ch.toByteArray());
-
-        NodeList kids = el.getChildNodes();
-        for (int i = 0; i < kids.getLength(); i++) {
-            Node k = kids.item(i);
-            if (k instanceof Element) encodeElement((Element) k, pool, out);
-        }
-
-        ByteArrayOutputStream ee = new ByteArrayOutputStream(24);
-        ee.writeBytes(le16(0x0103));
-        ee.writeBytes(le16(16));
-        ee.writeBytes(le32(24));
-        ee.writeBytes(le32(1));
-        ee.writeBytes(le32(-1));
-        ee.writeBytes(le32(nsIdx));
-        ee.writeBytes(le32(nameIdx));
-        out.write(ee.toByteArray());
     }
 
     private static byte[] buildStringPool(Pool pool) throws Exception {
@@ -370,10 +371,6 @@ public final class AxmlEncoder {
         ch.writeBytes(le32(prefixIdx));
         ch.writeBytes(le32(uriIdx));
         return ch.toByteArray();
-    }
-
-    private static void writeChunk(ByteArrayOutputStream out, byte[] chunk) throws Exception {
-        out.writeBytes(chunk);
     }
 
     private static byte[] le16(int v) {

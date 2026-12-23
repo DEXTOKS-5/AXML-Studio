@@ -3,12 +3,13 @@ package com.dextoks.axmlstudio;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Decodes Android binary XML (AXML) to readable text XML. */
+/** Decodes Android binary XML (AXML) to readable text XML. Streaming, no DOM tree. */
 public final class AxmlDecoder {
 
     private AxmlDecoder() {}
@@ -25,26 +26,18 @@ public final class AxmlDecoder {
         return (d[p] & 0xFF) | ((d[p + 1] & 0xFF) << 8) | ((d[p + 2] & 0xFF) << 16) | ((d[p + 3] & 0xFF) << 24);
     }
 
-    private static class Node {
-        String name;
-        String ns;
-        final List<Attr> attrs = new ArrayList<>();
-        final List<Node> children = new ArrayList<>();
-    }
-
-    private static class Attr {
-        String ns;
-        String name;
-        String value;
-    }
-
     public static String decode(byte[] data) throws Exception {
         if (!isAxml(data)) throw new IllegalArgumentException("Not a binary AXML file");
         String[] strings = new String[0];
         Map<String, String> uriToPrefix = new HashMap<>();
         uriToPrefix.put("http://schemas.android.com/apk/res/android", "android");
-        Deque<Node> stack = new ArrayDeque<>();
-        Node root = null;
+        Deque<String> stack = new ArrayDeque<>();
+        StringBuilder sb = new StringBuilder(Math.max(1024, data.length * 2));
+        sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        int depth = 0;
+        boolean pending = false;
+        boolean sawRoot = false;
+
         int pos = 8;
         int total = u32(data, 4);
         if (total <= 0 || total > data.length) total = data.length;
@@ -63,45 +56,97 @@ public final class AxmlDecoder {
                     break;
                 }
                 case 0x0102: {
+                    if (pending) {
+                        sb.append(">\n");
+                        pending = false;
+                        depth++;
+                    }
                     int ns = u32(data, pos + 16);
                     int nameIdx = u32(data, pos + 20);
                     int attrStart = u16(data, pos + 24);
                     int attrSize = u16(data, pos + 26);
                     int attrCount = u16(data, pos + 28);
-                    Node node = new Node();
-                    node.name = idx(strings, nameIdx);
-                    node.ns = idx(strings, ns);
+                    String name = idx(strings, nameIdx);
+                    if (name == null) name = "node";
+                    String nsUri = idx(strings, ns);
+                    String qname = qualify(nsUri, name, uriToPrefix);
+
+                    indent(sb, depth);
+                    sb.append('<').append(qname);
+                    if (!sawRoot) {
+                        sawRoot = true;
+                        List<Map.Entry<String, String>> nsList = new ArrayList<>(uriToPrefix.entrySet());
+                        nsList.sort(Comparator.comparing(Map.Entry::getValue));
+                        for (Map.Entry<String, String> e : nsList) {
+                            sb.append("\n");
+                            indent(sb, depth + 1);
+                            sb.append("xmlns:").append(e.getValue()).append("=\"")
+                              .append(escape(e.getKey())).append('"');
+                        }
+                    }
                     int ap = pos + 16 + attrStart;
                     for (int i = 0; i < attrCount; i++) {
                         int a = ap + i * attrSize;
                         if (a + 20 > data.length) break;
-                        Attr at = new Attr();
-                        at.ns = idx(strings, u32(data, a));
-                        at.name = idx(strings, u32(data, a + 4));
+                        String ans = idx(strings, u32(data, a));
+                        String aname = idx(strings, u32(data, a + 4));
                         int rawIdx = u32(data, a + 8);
                         int dataType = u8(data, a + 15);
                         int val = u32(data, a + 16);
-                        at.value = formatValue(strings, rawIdx, dataType, val);
-                        if (at.name != null) node.attrs.add(at);
+                        if (aname == null) continue;
+                        sb.append("\n");
+                        indent(sb, depth + 1);
+                        sb.append(qualify(ans, aname, uriToPrefix)).append("=\"")
+                          .append(escape(formatValue(strings, rawIdx, dataType, val))).append('"');
                     }
-                    if (stack.isEmpty()) root = node;
-                    else stack.peek().children.add(node);
-                    stack.push(node);
+                    pending = true;
+                    stack.push(qname);
                     break;
                 }
-                case 0x0103:
-                    if (!stack.isEmpty()) stack.pop();
+                case 0x0103: {
+                    if (pending) {
+                        sb.append(" />\n");
+                        pending = false;
+                        if (!stack.isEmpty()) stack.pop();
+                    } else {
+                        if (depth > 0) depth--;
+                        String qn = !stack.isEmpty() ? stack.pop() : "node";
+                        indent(sb, depth);
+                        sb.append("</").append(qn).append(">\n");
+                    }
                     break;
+                }
+                case 0x0104: {
+                    if (pending) {
+                        sb.append(">\n");
+                        pending = false;
+                        depth++;
+                    }
+                    String txt = idx(strings, u32(data, pos + 16));
+                    if (txt != null && !txt.isEmpty()) {
+                        indent(sb, depth);
+                        sb.append(escape(txt)).append('\n');
+                    }
+                    break;
+                }
                 default:
                     break;
             }
             pos += size;
         }
-        if (root == null) throw new IllegalArgumentException("No XML root element found");
-        StringBuilder sb = new StringBuilder();
-        sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        writeNode(root, uriToPrefix, sb, 0);
+        if (pending) sb.append(" />\n");
         return sb.toString();
+    }
+
+    private static String qualify(String nsUri, String name, Map<String, String> uriToPrefix) {
+        if (nsUri == null) return name;
+        String pf = uriToPrefix.get(nsUri);
+        if (pf == null) return name;
+        return pf + ":" + name;
+    }
+
+    private static void indent(StringBuilder sb, int depth) {
+        for (int i = 0; i < depth; i++) sb.append("  ");
     }
 
     private static String[] parseStringPool(byte[] d, int p) {
@@ -176,44 +221,6 @@ public final class AxmlDecoder {
 
     private static String idx(String[] s, int i) {
         return (i < 0 || i >= s.length) ? null : s[i];
-    }
-
-    private static void writeNode(Node n, Map<String, String> uriToPrefix, StringBuilder sb, int depth) {
-        for (int i = 0; i < depth; i++) sb.append("  ");
-        sb.append('<');
-        String tag = n.name == null ? "node" : n.name;
-        if (n.ns != null) {
-            String pf = uriToPrefix.get(n.ns);
-            if (pf != null) sb.append(pf).append(':');
-        }
-        sb.append(tag);
-        if (depth == 0) {
-            java.util.List<java.util.Map.Entry<String, String>> nsList = new java.util.ArrayList<>(uriToPrefix.entrySet());
-            nsList.sort(java.util.Comparator.comparing(java.util.Map.Entry::getValue));
-            for (java.util.Map.Entry<String, String> e : nsList) {
-                sb.append("\n  xmlns:").append(e.getValue()).append("=\"").append(escape(e.getKey())).append("\"");
-            }
-        }
-        for (Attr a : n.attrs) {
-            sb.append('\n');
-            for (int i = 0; i < depth + 1; i++) sb.append("  ");
-            if (a.ns != null) {
-                String pf = uriToPrefix.get(a.ns);
-                sb.append(pf != null ? pf : "ns").append(':');
-            }
-            sb.append(a.name == null ? "attr" : a.name)
-              .append("=\"")
-              .append(escape(a.value))
-              .append('"');
-        }
-        if (n.children.isEmpty()) {
-            sb.append(" />\n");
-        } else {
-            sb.append(">\n");
-            for (Node c : n.children) writeNode(c, uriToPrefix, sb, depth + 1);
-            for (int i = 0; i < depth; i++) sb.append("  ");
-            sb.append("</").append(tag).append(">\n");
-        }
     }
 
     private static String escape(String s) {
