@@ -19,6 +19,7 @@ A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLFor
   - namespace chunks, start/end element chunks, typed values
 - **💾 Save text XML / save compiled AXML** via Storage Access Framework
 - **📋 Copy XML** to clipboard
+- **resources.arsc resolution** — opening an APK also parses its `resources.arsc`; named references like `@string/app_name` / `@mipmap/ic_launcher` decode as names and compile back to the correct resource IDs
 - **Neon dark UI** — custom gradient background, cyan/magenta accents, neon-bordered editor, live status bar
 - **Large files supported**
   - Streaming SAX encoder: two-pass parse, element chunks written to a temp file, final AXML streamed to the output stream (no whole-output byte array in memory)
@@ -44,7 +45,7 @@ Tested on a 1.2 MB text XML with 20,000 elements:
 
 ## Limitations
 
-- Named resource references like `@string/app_name` cannot be resolved back to resource IDs without `resources.arsc`; hex references (`@0x7f...`), integers, booleans, floats and all `android:` attributes compile correctly.
+- Named references (`@string/app_name`) need `resources.arsc` — they resolve automatically when you open an APK. Standalone XML files only keep hex references (`@0x7f...`).
 - Compiles a standalone `AndroidManifest.xml`. Replacing it inside an APK and re-signing is not part of this app (use MT Manager / apksigner).
 
 ## Build

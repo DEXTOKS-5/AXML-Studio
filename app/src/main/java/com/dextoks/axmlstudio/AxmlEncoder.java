@@ -65,12 +65,16 @@ public final class AxmlEncoder {
 
     public static byte[] encode(String xmlText, Context ctx) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(1024, xmlText.length()));
-        encodeToStream(xmlText, ctx, bos);
+        encodeToStream(xmlText, ctx, bos, null);
         return bos.toByteArray();
     }
 
-    /** Streams compiled AXML to out. Uses a temp file for element chunks so huge XML works. */
     public static void encodeToStream(String xmlText, Context ctx, OutputStream out) throws Exception {
+        encodeToStream(xmlText, ctx, out, null);
+    }
+
+    /** Streams compiled AXML to out. Uses a temp file for element chunks so huge XML works. */
+    public static void encodeToStream(String xmlText, Context ctx, OutputStream out, ArscNames arsc) throws Exception {
         AttrIds.init(ctx);
         final Pool pool = new Pool();
 
@@ -107,7 +111,7 @@ public final class AxmlEncoder {
             final List<String[]> nsOrder = new ArrayList<>();
             final Map<String, String> nsSeen = new LinkedHashMap<>();
             try (OutputStream tmpOut = new BufferedOutputStream(new FileOutputStream(tmp), 65536)) {
-                reader.setContentHandler(new Handler(pool, tmpOut, nsOrder, nsSeen));
+                reader.setContentHandler(new Handler(pool, tmpOut, nsOrder, nsSeen, arsc));
                 reader.parse(new InputSource(new StringReader(xmlText)));
             }
 
@@ -163,12 +167,14 @@ public final class AxmlEncoder {
         private final OutputStream out;
         private final List<String[]> nsOrder;
         private final Map<String, String> nsSeen;
+        private final ArscNames arsc;
 
-        Handler(Pool pool, OutputStream out, List<String[]> nsOrder, Map<String, String> nsSeen) {
+        Handler(Pool pool, OutputStream out, List<String[]> nsOrder, Map<String, String> nsSeen, ArscNames arsc) {
             this.pool = pool;
             this.out = out;
             this.nsOrder = nsOrder;
             this.nsSeen = nsSeen;
+            this.arsc = arsc;
         }
 
         @Override
@@ -200,7 +206,7 @@ public final class AxmlEncoder {
                     String aval = attrs.getValue(i);
                     int aNsIdx = (auri == null || auri.isEmpty()) ? -1 : pool.add(auri);
                     int aNameIdx = pool.add(alocal);
-                    Typed tv = typedOf(aval, pool);
+                    Typed tv = typedOf(aval, pool, arsc);
                     ByteArrayOutputStream ab = new ByteArrayOutputStream(20);
                     ab.writeBytes(le32(aNsIdx));
                     ab.writeBytes(le32(aNameIdx));
@@ -256,14 +262,18 @@ public final class AxmlEncoder {
         }
     }
 
-    private static Typed typedOf(String v, Pool pool) {
+    private static Typed typedOf(String v, Pool pool, ArscNames arsc) {
         Typed t = new Typed();
         if (v == null) v = "";
         if (v.startsWith("@")) {
-            Integer id = parseRef(v.substring(1));
+            String ref = v.substring(1);
+            Integer id = parseRef(ref);
+            if (id == null && arsc != null) id = arsc.idForName(ref);
             if (id != null) { t.type = 0x01; t.data = id; return t; }
         } else if (v.startsWith("?")) {
-            Integer id = parseRef(v.substring(1));
+            String ref = v.substring(1);
+            Integer id = parseRef(ref);
+            if (id == null && arsc != null) id = arsc.idForName(ref);
             if (id != null) { t.type = 0x02; t.data = id; return t; }
         }
         if ("true".equals(v)) { t.type = 0x12; t.data = -1; return t; }

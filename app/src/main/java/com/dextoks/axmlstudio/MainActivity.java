@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
     private Button btnOpen, btnSaveText, btnCompile, btnCopy;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private ArscNames arsc;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     @Override
@@ -104,18 +105,22 @@ public class MainActivity extends Activity {
                     byte[] bytes = readAll(getContentResolver().openInputStream(uri));
                     String label = uri.getLastPathSegment();
                     if (bytes.length >= 2 && bytes[0] == 'P' && bytes[1] == 'K') {
-                        byte[] manifest = extractManifest(bytes);
+                        byte[] material = extractEntry(bytes, "resources.arsc");
+                        arsc = material != null ? ArscNames.parse(material) : null;
+                        byte[] manifest = extractEntry(bytes, "AndroidManifest.xml");
                         if (manifest == null) {
                             ui.post(() -> { setBusy(false, "APK me AndroidManifest.xml nahi mila", true); });
                             return;
                         }
                         bytes = manifest;
-                        label = "APK: AndroidManifest.xml";
+                        label = "APK: AndroidManifest.xml" + (arsc != null && arsc.size() > 0 ? " [" + arsc.size() + " resources]" : "");
+                    } else {
+                        arsc = null;
                     }
                     final String xml;
                     final String msg;
                     if (AxmlDecoder.isAxml(bytes)) {
-                        xml = AxmlDecoder.decode(bytes);
+                        xml = AxmlDecoder.decode(bytes, arsc);
                         msg = "Decoded binary AXML -> XML  (" + label + ", " + xml.length() + " chars)";
                     } else {
                         xml = new String(bytes, StandardCharsets.UTF_8);
@@ -149,7 +154,7 @@ public class MainActivity extends Activity {
             worker.execute(() -> {
                 try {
                     try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(uri))) {
-                        AxmlEncoder.encodeToStream(text, this, os);
+                        AxmlEncoder.encodeToStream(text, this, os, arsc);
                     }
                     ui.post(() -> {
                         setBusy(false, "Compiled AXML saved", false);
@@ -162,11 +167,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static byte[] extractManifest(byte[] apk) throws Exception {
+    private static byte[] extractEntry(byte[] apk, String name) throws Exception {
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new ByteArrayInputStream(apk)))) {
             ZipEntry ze;
             while ((ze = zis.getNextEntry()) != null) {
-                if ("AndroidManifest.xml".equals(ze.getName())) return readAll(zis);
+                if (name.equals(ze.getName())) return readAll(zis);
             }
         }
         return null;

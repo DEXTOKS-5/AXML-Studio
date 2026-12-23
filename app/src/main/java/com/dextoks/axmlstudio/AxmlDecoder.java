@@ -27,6 +27,10 @@ public final class AxmlDecoder {
     }
 
     public static String decode(byte[] data) throws Exception {
+        return decode(data, null);
+    }
+
+    public static String decode(byte[] data, ArscNames arsc) throws Exception {
         if (!isAxml(data)) throw new IllegalArgumentException("Not a binary AXML file");
         String[] strings = new String[0];
         Map<String, String> uriToPrefix = new HashMap<>();
@@ -97,7 +101,7 @@ public final class AxmlDecoder {
                         sb.append("\n");
                         indent(sb, depth + 1);
                         sb.append(qualify(ans, aname, uriToPrefix)).append("=\"")
-                          .append(escape(formatValue(strings, rawIdx, dataType, val))).append('"');
+                          .append(escape(formatValue(strings, rawIdx, dataType, val, arsc))).append('"');
                     }
                     pending = true;
                     stack.push(qname);
@@ -199,14 +203,20 @@ public final class AxmlDecoder {
         return new int[]{b, p + 1};
     }
 
-    private static String formatValue(String[] s, int rawIdx, int type, int data) {
+    private static String formatValue(String[] s, int rawIdx, int type, int data, ArscNames arsc) {
         if (rawIdx >= 0) {
             String v = idx(s, rawIdx);
             if (v != null) return v;
         }
         switch (type) {
-            case 0x01: return String.format("@0x%08x", data);
-            case 0x02: return String.format("?0x%08x", data);
+            case 0x01: {
+                String nm = arsc != null ? arsc.nameForId(data) : null;
+                return nm != null ? "@" + nm : String.format("@0x%08x", data);
+            }
+            case 0x02: {
+                String nm = arsc != null ? arsc.nameForId(data) : null;
+                return nm != null ? "?" + nm : String.format("?0x%08x", data);
+            }
             case 0x03: {
                 String v = idx(s, data);
                 return v != null ? v : "";
