@@ -31,10 +31,13 @@ public class MainActivity extends Activity {
     private static final int REQ_OPEN = 1;
     private static final int REQ_SAVE_TEXT = 2;
     private static final int REQ_SAVE_BIN = 3;
+    private static final int REQ_REPACK = 4;
 
     private EditText editor;
     private TextView status;
-    private Button btnOpen, btnSaveText, btnCompile, btnCopy;
+    private Button btnOpen, btnSaveText, btnCompile, btnCopy, btnRepack;
+    private Uri openedApkUri;
+    private String openedApkName = "app.apk";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ArscNames arsc;
@@ -52,6 +55,7 @@ public class MainActivity extends Activity {
         btnSaveText = findViewById(R.id.btnSaveText);
         btnCompile = findViewById(R.id.btnCompile);
         btnCopy = findViewById(R.id.btnCopy);
+        btnRepack = findViewById(R.id.btnRepack);
 
         btnOpen.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -89,6 +93,19 @@ public class MainActivity extends Activity {
             setStatus("XML clipboard me copy ho gaya", false);
             Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show();
         });
+
+        btnRepack.setOnClickListener(v -> {
+            if (openedApkUri == null) { setStatus("Pehle koi APK kholo", true); return; }
+            if (editor.getText().toString().trim().isEmpty()) { setStatus("Editor khaali hai", true); return; }
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/vnd.android.package-archive");
+            String outName = openedApkName.endsWith(".apk")
+                    ? openedApkName.substring(0, openedApkName.length() - 4) + "-mod.apk"
+                    : openedApkName + "-mod.apk";
+            i.putExtra(Intent.EXTRA_TITLE, outName);
+            startActivityForResult(i, REQ_REPACK);
+        });
     }
 
     @Override
@@ -114,8 +131,16 @@ public class MainActivity extends Activity {
                         }
                         bytes = manifest;
                         label = "APK: AndroidManifest.xml" + (arsc != null && arsc.size() > 0 ? " [" + arsc.size() + " resources]" : "");
+                        openedApkUri = uri;
+                        String seg = uri.getLastPathSegment();
+                        if (seg != null) {
+                            int sl = seg.lastIndexOf('/');
+                            if (sl >= 0) seg = seg.substring(sl + 1);
+                            openedApkName = seg;
+                        }
                     } else {
                         arsc = null;
+                        openedApkUri = null;
                     }
                     final String xml;
                     final String msg;
@@ -128,6 +153,7 @@ public class MainActivity extends Activity {
                     }
                     ui.post(() -> {
                         editor.setText(xml);
+                        btnRepack.setVisibility(openedApkUri != null ? Button.VISIBLE : Button.GONE);
                         setBusy(false, msg, false);
                     });
                 } catch (Throwable e) {
@@ -164,6 +190,24 @@ public class MainActivity extends Activity {
                     ui.post(() -> setBusy(false, "Compile error: " + describe(e), true));
                 }
             });
+        } else if (requestCode == REQ_REPACK) {
+            setBusy(true, "Repacking + signing APK…", false);
+            worker.execute(() -> {
+                try {
+                    ByteArrayOutputStream mb = new ByteArrayOutputStream();
+                    AxmlEncoder.encodeToStream(text, this, mb, arsc);
+                    byte[] manifest = mb.toByteArray();
+                    try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(uri))) {
+                        ApkRepackager.repackAndSign(this, openedApkUri, manifest, os);
+                    }
+                    ui.post(() -> {
+                        setBusy(false, "Repacked APK signed & saved", false);
+                        Toast.makeText(this, "Signed APK saved", Toast.LENGTH_SHORT).show();
+                    });
+                } catch (Throwable e) {
+                    ui.post(() -> setBusy(false, "Repack error: " + describe(e), true));
+                }
+            });
         }
     }
 
@@ -197,6 +241,7 @@ public class MainActivity extends Activity {
         btnSaveText.setEnabled(!busy);
         btnCompile.setEnabled(!busy);
         btnCopy.setEnabled(!busy);
+        btnRepack.setEnabled(!busy);
         setStatus(msg, error);
     }
 

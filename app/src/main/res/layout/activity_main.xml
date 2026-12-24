@@ -84,6 +84,19 @@
             android:textSize="13sp"/>
     </LinearLayout>
 
+    <Button
+        android:id="@+id/btnRepack"
+        android:layout_width="match_parent"
+        android:layout_height="46dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/btn_green"
+        android:text="📦 Replace in APK + Sign"
+        android:textAllCaps="false"
+        android:textColor="#03160C"
+        android:textStyle="bold"
+        android:textSize="13sp"
+        android:visibility="gone"/>
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"

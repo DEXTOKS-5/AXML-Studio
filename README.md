@@ -19,6 +19,7 @@ A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLFor
   - namespace chunks, start/end element chunks, typed values
 - **💾 Save text XML / save compiled AXML** via Storage Access Framework
 - **📋 Copy XML** to clipboard
+- **📦 Replace in APK + Sign** — after opening an APK and editing its manifest, one tap rebuilds the APK with the new compiled `AndroidManifest.xml`, strips old signatures and signs it (v1 + v2 + v3) using the bundled test key (`assets/dextoks_signing.p12`, CN=DexToks)
 - **resources.arsc resolution** — opening an APK also parses its `resources.arsc`; named references like `@string/app_name` / `@mipmap/ic_launcher` decode as names and compile back to the correct resource IDs
 - **Neon dark UI** — custom gradient background, cyan/magenta accents, neon-bordered editor, live status bar
 - **Large files supported**
@@ -45,6 +46,7 @@ Tested on a 1.2 MB text XML with 20,000 elements:
 
 ## Limitations
 
+- The APK signing key is a bundled test key (CN=DexToks) for convenience — use your own key for production apps.
 - Named references (`@string/app_name`) need `resources.arsc` — they resolve automatically when you open an APK. Standalone XML files only keep hex references (`@0x7f...`).
 - Compiles a standalone `AndroidManifest.xml`. Replacing it inside an APK and re-signing is not part of this app (use MT Manager / apksigner).
 
