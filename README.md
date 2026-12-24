@@ -18,6 +18,7 @@ A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLFor
   - resource map with real Android attribute IDs (1551 attrs from API 36)
   - namespace chunks, start/end element chunks, typed values
 - **💾 Save text XML / save compiled AXML** via Storage Access Framework
+- **Auto-completion** — type `<` to get a popup list of common Android/XML tags (manifest, application, activity, uses-permission, LinearLayout, TextView...) and insert with one tap
 - **📋 Copy XML** to clipboard
 - **📦 Replace in APK + Sign** — after opening an APK and editing its manifest, one tap rebuilds the APK with the new compiled `AndroidManifest.xml`, strips old signatures and signs it (v1 + v2 + v3) using the bundled test key (`assets/dextoks_signing.p12`, CN=DexToks)
 - **resources.arsc resolution** — opening an APK also parses its `resources.arsc`; named references like `@string/app_name` / `@mipmap/ic_launcher` decode as names and compile back to the correct resource IDs

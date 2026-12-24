@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -12,7 +13,10 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.widget.Button;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
+import android.widget.ListView;
+import android.widget.PopupWindow;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -23,6 +27,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
@@ -47,6 +53,15 @@ public class MainActivity extends Activity {
     private final Handler hlHandler = new Handler(Looper.getMainLooper());
     private final XmlHighlighter.Palette palette = XmlHighlighter.Palette.dark();
     private Runnable hlRunnable;
+    private PopupWindow suggestionPopup;
+    private char lastInserted = 0;
+    private static final String[] SUGGESTIONS = {
+            "manifest", "application", "activity", "service", "receiver", "provider",
+            "uses-permission", "uses-feature", "intent-filter", "action", "category",
+            "meta-data", "resources", "string", "color", "style", "item",
+            "LinearLayout", "RelativeLayout", "FrameLayout", "ScrollView",
+            "TextView", "Button", "EditText", "ImageView"
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,8 +75,13 @@ public class MainActivity extends Activity {
         hlRunnable = () -> { try { XmlHighlighter.apply(editor, palette); } catch (Exception ignored) {} };
         editor.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) { scheduleHighlight(); }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                lastInserted = (count == 1) ? s.charAt(start) : 0;
+            }
+            @Override public void afterTextChanged(Editable s) {
+                scheduleHighlight();
+                if (lastInserted == '<') { lastInserted = 0; showSuggestions(); }
+            }
         });
         status = findViewById(R.id.status);
         btnOpen = findViewById(R.id.btnOpen);
@@ -259,6 +279,35 @@ public class MainActivity extends Activity {
         setStatus(msg, error);
     }
 
+    private void showSuggestions() {
+        try {
+            final List<String> items = Arrays.asList(SUGGESTIONS);
+            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, items);
+            ListView lv = new ListView(this);
+            lv.setBackgroundColor(0xFF111827);
+            lv.setAdapter(adapter);
+            float d = getResources().getDisplayMetrics().density;
+            int height = (int) (Math.min(items.size(), 7) * 42 * d);
+            PopupWindow pw = new PopupWindow(lv, (int) (210 * d), height, true);
+            pw.setOutsideTouchable(true);
+            pw.setBackgroundDrawable(new ColorDrawable(0xFF111827));
+            lv.setOnItemClickListener((parent, view, pos, id) -> {
+                pw.dismiss();
+                insertSuggestion(SUGGESTIONS[pos]);
+            });
+            suggestionPopup = pw;
+            pw.showAsDropDown(editor, (int) (8 * d), 0);
+        } catch (Exception ignored) {}
+    }
+
+    private void insertSuggestion(String tag) {
+        int pos = editor.getSelectionStart();
+        if (pos < 0) pos = 0;
+        Editable e = editor.getText();
+        e.insert(pos, tag + " ");
+        editor.setSelection(pos + tag.length() + 1);
+    }
+
     private void scheduleHighlight() {
         if (hlRunnable == null) return;
         hlHandler.removeCallbacks(hlRunnable);
@@ -268,6 +317,12 @@ public class MainActivity extends Activity {
     private void setStatus(String msg, boolean error) {
         status.setText(msg);
         status.setTextColor(getColor(error ? R.color.danger : R.color.neon_cyan));
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (suggestionPopup != null && suggestionPopup.isShowing()) suggestionPopup.dismiss();
     }
 
     @Override
