@@ -12,7 +12,7 @@ A lightweight mobile companion to [XMLForge](https://github.com/DEXTOKS-5/XMLFor
   - `.apk` → extracts `AndroidManifest.xml` and decodes binary AXML
   - raw binary `AndroidManifest.xml` (AXML) → decodes to text XML
   - plain text XML → loads straight into the editor
-- **✏️ Edit** — scrollable monospace XML editor
+- **✏️ Edit** — scrollable monospace XML editor with **full syntax highlighting** (custom state-machine lexer + span engine): tags orange, attribute names purple, attribute values green, numbers blue, comments gray, strings cyan
 - **⚙ Compile → AXML** — custom AXML encoder builds binary XML:
   - UTF-8 string pool
   - resource map with real Android attribute IDs (1551 attrs from API 36)

@@ -9,6 +9,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -42,14 +44,25 @@ public class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private ArscNames arsc;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Handler hlHandler = new Handler(Looper.getMainLooper());
+    private final XmlHighlighter.Palette palette = XmlHighlighter.Palette.dark();
+    private Runnable hlRunnable;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         AttrIds.init(this);
+        // syntax highlighting initialized below after views are bound
 
         editor = findViewById(R.id.editor);
+        editor.setTextColor(0xFFE6EDF3);
+        hlRunnable = () -> { try { XmlHighlighter.apply(editor, palette); } catch (Exception ignored) {} };
+        editor.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { scheduleHighlight(); }
+        });
         status = findViewById(R.id.status);
         btnOpen = findViewById(R.id.btnOpen);
         btnSaveText = findViewById(R.id.btnSaveText);
@@ -153,6 +166,7 @@ public class MainActivity extends Activity {
                     }
                     ui.post(() -> {
                         editor.setText(xml);
+                        scheduleHighlight();
                         btnRepack.setVisibility(openedApkUri != null ? Button.VISIBLE : Button.GONE);
                         setBusy(false, msg, false);
                     });
@@ -243,6 +257,12 @@ public class MainActivity extends Activity {
         btnCopy.setEnabled(!busy);
         btnRepack.setEnabled(!busy);
         setStatus(msg, error);
+    }
+
+    private void scheduleHighlight() {
+        if (hlRunnable == null) return;
+        hlHandler.removeCallbacks(hlRunnable);
+        hlHandler.postDelayed(hlRunnable, 110);
     }
 
     private void setStatus(String msg, boolean error) {
